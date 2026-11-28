@@ -12,7 +12,7 @@ MODELS = {'burglary': 'burglary_alarm.csv', 'student': 'student_bn.csv'}
 
 
 def load_model(name):
-    if name not in MODELS:
+    if not isinstance(name, str) or name not in MODELS:
         raise ValueError('Unknown network.')
     return prob_inf.read_model_file(ROOT / MODELS[name])
 
@@ -36,19 +36,9 @@ def calculate(data):
     value = data.get('value')
     evidence = data.get('evidence')
     method = data.get('method')
-    if query not in model.vars or type(value) is not bool:
-        raise ValueError('Choose a valid query and value.')
-    if not isinstance(evidence, dict) or any(k not in model.vars or type(v) is not bool for k, v in evidence.items()):
-        raise ValueError('Evidence must contain valid variables and Boolean values.')
-    if query in evidence:
-        raise ValueError('The query variable cannot also be evidence.')
-    methods = {'tree': prob_inf.calc_query_exact_tree, 'brute': prob_inf.calc_query_exact_brute}
-    if method not in methods:
+    if not isinstance(method, str) or method not in prob_inf.EXACT_METHODS:
         raise ValueError('Choose a valid inference method.')
-    try:
-        probability = methods[method](model, query, value, evidence)
-    except ZeroDivisionError as exc:
-        raise ValueError('This evidence has zero probability, so the posterior is undefined.') from exc
+    probability = prob_inf.EXACT_METHODS[method](model, query, value, evidence)
     return {'probability': probability}
 
 

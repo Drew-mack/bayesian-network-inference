@@ -6,9 +6,32 @@ from random import random
 import sys
 
 DEBUG_OUTPUT=0
+IMPOSSIBLE_EVIDENCE = 'This evidence has zero probability, so the posterior is undefined.'
 
 ##############################################################################
 ## Exact inference
+
+def validate_query(model, queryVar, queryVal, evidence):
+  if queryVar not in model.vars:
+    raise ValueError(f'Unknown query variable {queryVar!r}.')
+  if type(queryVal) is not bool:
+    raise ValueError('The query value must be Boolean.')
+  if not isinstance(evidence, dict):
+    raise ValueError('Evidence must be a mapping of variables to Boolean values.')
+  for var, value in evidence.items():
+    if var not in model.vars:
+      raise ValueError(f'Unknown evidence variable {var!r}.')
+    if type(value) is not bool:
+      raise ValueError(f'Evidence for {var!r} must be Boolean.')
+  if queryVar in evidence:
+    raise ValueError('The query variable cannot also be evidence.')
+
+
+def normalize_posterior(joint_prob, evidence_prob):
+  if evidence_prob == 0:
+    raise ValueError(IMPOSSIBLE_EVIDENCE)
+  return joint_prob / evidence_prob
+
 
 def calc_global_joint_prob(model, variableValues):
   """Return the joint probability of a complete Boolean assignment."""
@@ -21,6 +44,7 @@ def calc_global_joint_prob(model, variableValues):
 
 def calc_query_exact_brute(model, queryVar, queryVal, evidence):
   """Compute P(queryVar=queryVal | evidence) by enumerating assignments."""
+  validate_query(model, queryVar, queryVal, evidence)
   query_and_evidence = 0.0
   evidence_prob = 0.0
   for assignment in truefalse_combination_iterator(model.vars):
@@ -29,11 +53,12 @@ def calc_query_exact_brute(model, queryVar, queryVal, evidence):
       evidence_prob += prob
       if assignment[queryVar] == queryVal:
         query_and_evidence += prob
-  return query_and_evidence / evidence_prob
+  return normalize_posterior(query_and_evidence, evidence_prob)
 
 
 def calc_query_exact_tree(model, queryVar, queryVal, evidence):
   """Compute a posterior by recursively summing and multiplying factors."""
+  validate_query(model, queryVar, queryVal, evidence)
   calcOrder = generate_exact_inf_term_seq(model, queryVar, evidence)
   if DEBUG_OUTPUT > 0:
     print('Inf formula: ' + ' '.join(
@@ -46,8 +71,7 @@ def calc_query_exact_tree(model, queryVar, queryVal, evidence):
   pr_true, pr_false = recurse_calc_query_exact_tree(
     model, queryVar, evidence, variableValues, calcOrder
   )
-  total = pr_true + pr_false
-  return (pr_true if queryVal else pr_false) / total
+  return normalize_posterior(pr_true if queryVal else pr_false, pr_true + pr_false)
 
 
 def recurse_calc_query_exact_tree(model, queryVar, evidence, variableValues, remainingCalc):
@@ -103,6 +127,9 @@ def recurse_calc_query_exact_tree(model, queryVar, evidence, variableValues, rem
     pr_true *= rest_true
     pr_false *= rest_false
   return pr_true, pr_false
+
+
+EXACT_METHODS = {'brute': calc_query_exact_brute, 'tree': calc_query_exact_tree}
 
 ##############################################################################
 ## Support code
@@ -248,7 +275,10 @@ def generate_exact_inf_term_seq(model,queryVar,evidence):
       if m:
         break #Found first summation, quit
       if v!=queryVar and all(cv!=queryVar for cv in model.varDist[v].parents):
-        #No mention of query variable, remove
+        # A factor involving only evidence can cancel only if it is nonzero.
+        prob_true = read_cpt(model, v, evidence)
+        if prob_true == (0 if evidence[v] else 1):
+          raise ValueError(IMPOSSIBLE_EVIDENCE)
         del seq[i]
       else:
         i+=1
@@ -437,32 +467,37 @@ def print_model(model):
     
 ##############################################################################
 ## Main functions
+def parse_assignment(text, label):
+  name, _, value = text.partition('=')
+  name = name.strip()
+  value = value.strip().lower()
+  booleans = {'true': True, 'false': False, 't': True, 'f': False}
+  if not name or value not in booleans:
+    raise ValueError(f'Invalid {label} {text!r}. Use VariableName=True or VariableName=False.')
+  return name, booleans[value]
+
+
 def main(args):
   global DEBUG_OUTPUT
   if args.debug:
     DEBUG_OUTPUT=1
-  #Argument checking plus additional parsing
-  if args.mode=='table' and ( args.query is not None or args.evidence is not None ):
-    error('Arguments --query and --evidence not allowed in table mode')
-  if args.mode=='print' and ( args.query is not None or args.evidence is not None ):
-    error('Arguments --query and --evidence not allowed in print mode')
-  if args.mode!='table' and args.mode!='print' and ( args.query is None ):
+  if args.mode in ('table', 'print'):
+    if args.query is not None or args.evidence is not None:
+      error(f'Arguments --query and --evidence not allowed in {args.mode} mode')
+  elif args.query is None:
     error('Argument --query required in inference modes')
-  elif args.query is not None:
-    if '=' not in args.query:
-      error('Query variable malformed, must follow VariableName=True or VariableName=False format')
-    s=args.query.split('=')
-    args.query=(s[0].strip(),s[1].strip().upper().startswith('T'))
-  if args.evidence is None:
-    args.evidence={}
-  else:
-    ev=[]
-    for e in args.evidence:
-      if '=' not in e:
-        error("Evidence argument '{0}' malformed, must follow VariableName=True or VariableName=False format".format(e))
-      s=e.split('=')
-      ev.append( (s[0].strip(),s[1].strip().upper().startswith('T')) )
-    args.evidence={ var:val for var,val in ev }
+
+  if args.query is not None:
+    evidence = {}
+    try:
+      query, value = parse_assignment(args.query, 'query')
+      for assignment in args.evidence or []:
+        var, observed = parse_assignment(assignment, 'evidence')
+        if var in evidence:
+          raise ValueError(f'Evidence variable {var!r} can only appear once.')
+        evidence[var] = observed
+    except ValueError as exc:
+      error(str(exc))
 
   print('Reading model from',args.model)
   model=read_model_file(args.model)
@@ -472,32 +507,20 @@ def main(args):
   elif args.mode=='print':
     print_model(model)
   else:
-    #One of the inference modes
-    #Check inputs against model
-    if args.query[0] not in model.vars:
-      error("'{0}' is not a variable in supplied model".format(args.query[0]))
-    for var,val in args.evidence.items():
-      if var not in model.vars:
-        error("'{0}' is not a variable in supplied model".format(var))
-    #Output problem setup
-    print("Inference mode:",args.mode)
-    print("Query: '{0}' is {1}".format(args.query[0],args.query[1]))
-    if len(args.evidence)==0:
-      print("No evidence")
+    print('Inference mode:', args.mode)
+    print(f'Query: {query!r} is {value}')
+    if evidence:
+      print('Evidence:')
+      for var, observed in evidence.items():
+        print(f'  {var!r} is {observed}')
     else:
-      print("Evidence:")
-      for var,val in args.evidence.items():
-        print("  '{0}' is {1}".format(var,val))
+      print('No evidence')
 
-    #Run inference
-    pr=None
-    if args.mode=='brute':
-      pr=calc_query_exact_brute(model,args.query[0],args.query[1],args.evidence)
-    elif args.mode=='tree':
-      pr=calc_query_exact_tree(model,args.query[0],args.query[1],args.evidence)
-    else: #args.mode=='approx'
-      pr=calc_query_approx(model,args.query[0],args.query[1],args.evidence)
-    print('Probability is',pr)
+    try:
+      probability = EXACT_METHODS[args.mode](model, query, value, evidence)
+    except ValueError as exc:
+      error(str(exc))
+    print('Probability is', probability)
 
   return
 
@@ -509,7 +532,7 @@ def error(msg):
 if __name__ == '__main__':
   parser = argparse.ArgumentParser(description="CSE3521 Homework 3 - Probabilistic Inference")
   parser.add_argument('--model', type=str, action='store', required=True, help='Input file to load model from')
-  parser.add_argument('--mode', type=str, action='store', choices=['brute', 'tree', 'approx', 'table', 'print' ], required=True, help='How to process the model')
+  parser.add_argument('--mode', type=str, action='store', choices=[*EXACT_METHODS, 'table', 'print'], required=True, help='How to process the model')
   parser.add_argument('--query', '-q', type=str, action='store', help='Query variable to perform inference on, in format VariableName=True or VariableName=False')
   parser.add_argument('--evidence', '-e', type=str, action='append', help='Evidence variable and value, in format VariableName=True or VariableName=False\nRepeat argument for multiple variables')
   parser.add_argument('--debug', action='store_true', default=False, help='Enable debugging output statements')

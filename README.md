@@ -72,6 +72,10 @@ python3 prob_inf.py --model student_bn.csv --mode brute --query D=True -e E=True
 python3 prob_inf.py --model student_bn.csv --mode tree --query D=True -e E=True -e F=True -e G=True -e H=True
 ```
 
+The CLI accepts `True` and `False` or `T` and `F`, regardless of case. Each
+evidence variable can appear once, and the query variable cannot also be
+evidence. If the evidence has zero probability, the posterior is undefined.
+
 To print the network's conditional probability tables or generate its global
 joint probability table:
 
@@ -81,8 +85,7 @@ python3 prob_inf.py --model student_bn.csv --mode table
 ```
 
 The `print` and `table` modes require `tabulate`, which can be installed with
-`python3 -m pip install tabulate`. The command-line interface also lists an
-`approx` mode, but approximate inference is not implemented.
+`python3 -m pip install tabulate`.
 
 Run the supplied checks with:
 
